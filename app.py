@@ -41,6 +41,17 @@ def show_plot(fig, where=st):
         where.plotly_chart(fig, use_container_width=True)
 
 
+# One fixed color per priority level so every chart uses the same colors
+PRIO_COLORS = {"High": "#d62728", "Medium": "#ff9f1c", "Low": "#1f77b4"}
+PRIO_ORDER = {"priority": ["High", "Medium", "Low"]}
+
+
+def zero_axis(fig):
+    """Bar charts must start at 0 so bar heights are not misleading."""
+    fig.update_yaxes(rangemode="tozero")
+    return fig
+
+
 @st.cache_data
 def get_data(path):
     return load_data(path)
@@ -125,15 +136,16 @@ with tabs[0]:
 
     left, right = st.columns(2)
     by_cat = df["issue_category"].value_counts().rename_axis("issue_category").reset_index(name="reports")
-    show_plot(px.bar(by_cat, x="issue_category", y="reports", title="Reports by issue category"), left)
+    show_plot(zero_axis(px.bar(by_cat, x="issue_category", y="reports", title="Reports by issue category")), left)
     monthly = df.groupby("month").size().reset_index(name="reports")
     show_plot(px.line(monthly, x="month", y="reports", title="Reports per month"), right)
 
     l2, r2 = st.columns(2)
     by_bld = df["building"].value_counts().rename_axis("building").reset_index(name="reports")
-    show_plot(px.bar(by_bld, x="building", y="reports", title="Reports by building"), l2)
+    show_plot(zero_axis(px.bar(by_bld, x="building", y="reports", title="Reports by building")), l2)
     by_pri = df["priority"].value_counts().rename_axis("priority").reset_index(name="reports")
-    show_plot(px.pie(by_pri, names="priority", values="reports", title="Priority distribution"), r2)
+    show_plot(px.pie(by_pri, names="priority", values="reports", title="Priority distribution",
+                     color="priority", color_discrete_map=PRIO_COLORS, category_orders=PRIO_ORDER), r2)
 
     st.subheader("Missing-value summary")
     show_df(df.isna().sum().rename("missing values").to_frame())
@@ -180,16 +192,25 @@ with tabs[1]:
 with tabs[2]:
     st.caption("All charts respond to the filters in the sidebar.")
     c1, c2 = st.columns(2)
-    show_plot(px.bar(df.groupby(["building", "issue_category"]).size().reset_index(name="reports"),
-                     x="building", y="reports", color="issue_category", title="Issues by building"), c1)
-    show_plot(px.bar(df.groupby(["college", "priority"]).size().reset_index(name="reports"),
-                     x="college", y="reports", color="priority", title="Priority by college"), c2)
+    show_plot(zero_axis(px.bar(df.groupby(["building", "issue_category"]).size().reset_index(name="reports"),
+                     x="building", y="reports", color="issue_category", title="Issues by building")), c1)
+    show_plot(zero_axis(px.bar(df.groupby(["college", "priority"]).size().reset_index(name="reports"),
+                     x="college", y="reports", color="priority", title="Priority by college",
+                     color_discrete_map=PRIO_COLORS, category_orders=PRIO_ORDER)), c2)
     trend = df.groupby(["month", "issue_category"]).size().reset_index(name="reports")
-    show_plot(px.line(trend, x="month", y="reports", color="issue_category",
-                      title="Monthly trend by issue category"))
+    fig_trend = px.line(trend, x="month", y="reports", color="issue_category",
+                        facet_col="issue_category", facet_col_wrap=4, height=520,
+                        title="Monthly trend by issue category")
+    fig_trend.update_layout(showlegend=False)
+    fig_trend.for_each_annotation(lambda a: a.update(text=a.text.split("=")[-1]))
+    fig_trend.update_yaxes(rangemode="tozero")
+    show_plot(fig_trend)
     heat = df.pivot_table(index="room", columns="issue_category", values="report_id",
                           aggfunc="count", fill_value=0)
-    show_plot(px.imshow(heat, aspect="auto", title="Room by issue category (heatmap)"))
+    fig_heat = px.imshow(heat, aspect="auto", title="Room by issue category (heatmap)",
+                         height=max(450, 18 * len(heat)))
+    fig_heat.update_yaxes(dtick=1)
+    show_plot(fig_heat)
 
     st.subheader("Drill-down: building > room > individual reports")
     d1, d2 = st.columns(2)
