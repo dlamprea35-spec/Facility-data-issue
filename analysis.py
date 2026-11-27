@@ -16,6 +16,11 @@ MODELS = {
 }
 
 
+# Priority tiers for the decision-support tab (adjust together with the adviser / General Services)
+SCHEDULE_MIN = 0.50    # score above this  -> "Schedule inspection"
+IMMEDIATE_MIN = 0.80   # score above this  -> "Immediate repair / inspection"
+
+
 def load_data(path):
     df = pd.read_csv(path, parse_dates=["date_reported", "date_resolved"])
     df["month"] = df["date_reported"].dt.to_period("M").astype(str)
@@ -101,8 +106,8 @@ def priority_scores(df, rules=None):
       25% urgency                - number of High-priority reports
       20% recurrence by location - number of distinct months with issues
       10% unresolved             - reports not yet resolved
-      15% rule strength          - strength (lift) of association rules whose two issue
-                                   types both appear in that room
+      15% rule strength          - sum of (lift x number of months) in which the two issue
+                                   types of a rule were reported together in THAT room
     """
     g = df.groupby(["building", "room"])
     out = g.agg(total_issues=("report_id", "count"),
@@ -112,20 +117,27 @@ def priority_scores(df, rules=None):
                 top_issue=("issue_category", lambda s: s.mode().iat[0]),
                 cats=("issue_category", lambda s: set(s))).reset_index()
 
-    # rule strength + which issue pairs co-occur in the room
-    strong = []
+    # Rule strength + co-occurring pairs, specific to each room: a rule counts for a room only
+    # when both issue types were reported together in the SAME month in THAT room.
+    # strength = sum over issue pairs of (lift x months the pair co-occurred in the room).
+    strong = {}
     if rules is not None and not rules.empty:
-        strong = [(r["If issue"], r["Then also"], r["Lift"]) for _, r in rules.iterrows()]
+        for _, r in rules.iterrows():
+            key = frozenset([r["If issue"], r["Then also"]])
+            strong[key] = max(strong.get(key, 0), r["Lift"])  # A->B and B->A count once
+    room_tx = {room: [set(t) for t in grp]
+               for room, grp in build_transactions(df).groupby(level="room")}
     strengths, pairs = [], []
-    for cats in out["cats"]:
-        hit = [(a, b, l) for a, b, l in strong if a in cats and b in cats]
-        strengths.append(sum(l for _, _, l in hit))
-        seen = []
-        for a, b, _ in hit:
-            p = " + ".join(sorted([a, b]))
-            if p not in seen:
-                seen.append(p)
-        pairs.append("; ".join(seen[:2]))
+    for room in out["room"]:
+        tx = room_tx.get(room, [])
+        hits = []
+        for key, lift in strong.items():
+            n = sum(key <= t for t in tx)
+            if n:
+                hits.append((lift * n, " + ".join(sorted(key)), n))
+        hits.sort(reverse=True)
+        strengths.append(sum(h[0] for h in hits))
+        pairs.append("; ".join(f"{name} ({n}x)" for _, name, n in hits[:2]))
     out["rule_strength"] = strengths
     out["co_occurring_issues"] = pairs
 
@@ -134,13 +146,16 @@ def priority_scores(df, rules=None):
     out["priority_score"] = (0.30 * out["total_issues_n"] + 0.25 * out["high_priority_n"]
                              + 0.20 * out["months_with_issues_n"] + 0.10 * out["open_issues_n"]
                              + 0.15 * out["rule_strength_n"]).round(3)
-    out["action"] = pd.cut(out["priority_score"], [-1, 0.4, 0.65, 2],
+    out["action"] = pd.cut(out["priority_score"], [-1, SCHEDULE_MIN, IMMEDIATE_MIN, 2],
                            labels=["Routine monitoring", "Schedule inspection", "Immediate repair / inspection"])
 
     def suggest(r):
-        tip = f"Prioritize {r['top_issue']} repairs"
+        if r["top_issue"] == "Other":
+            tip = "Inspect the room to identify the unclassified recurring issue"
+        else:
+            tip = f"Prioritize {r['top_issue']} repairs"
         if r["co_occurring_issues"]:
-            tip += f"; bundle {r['co_occurring_issues'].split(';')[0]} checks in one visit"
+            tip += f"; bundle {r['co_occurring_issues'].split(';')[0].split(' (')[0]} checks in one visit"
         if r["open_issues"] > 0:
             tip += f"; close {int(r['open_issues'])} open report(s)"
         return tip
@@ -151,8 +166,10 @@ def priority_scores(df, rules=None):
 
 
 def category_trend(df, months=6):
-    """Compare the latest N months with the N months before, per issue category."""
-    periods = sorted(df["month"].unique())
+    """Compare the latest N calendar months with the N months before, per issue category.
+
+    Uses calendar months (a month with no reports counts as 0) so filters do not shift the windows."""
+    periods = list(pd.period_range(df["month"].min(), df["month"].max(), freq="M").astype(str))
     if len(periods) < 2 * months:
         months = max(len(periods) // 2, 1)
     recent, prev = periods[-months:], periods[-2 * months:-months]
@@ -160,4 +177,5 @@ def category_trend(df, months=6):
     b = df[df["month"].isin(prev)]["issue_category"].value_counts()
     t = pd.DataFrame({"Previous period": b, "Latest period": a}).fillna(0).astype(int)
     t["Change"] = t["Latest period"] - t["Previous period"]
+    t["Change (%)"] = (t["Change"] / t["Previous period"].where(t["Previous period"] > 0) * 100).round(1)
     return t.sort_values("Change", ascending=False).reset_index().rename(columns={"index": "Category", "issue_category": "Category"})
