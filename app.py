@@ -267,6 +267,7 @@ with tabs[4]:
             "high_priority", "months_with_issues", "open_issues", "rule_strength",
             "co_occurring_issues", "suggested_action"]
     show_df(scores[cols].head(15), hide_index=True)
+    st.caption("rule_strength is the raw value (sum of lift x months the issue pair occurred together in that room); it is scaled 0 to 1 only inside the priority score. Tiers: above 0.80 = Immediate, 0.50 to 0.80 = Schedule, otherwise Routine monitoring.")
     show_plot(px.bar(scores.head(10), x="room", y="priority_score", color="action",
                      title="Top 10 rooms for maintenance attention"))
     st.markdown("**Why is a room ranked high?**")
